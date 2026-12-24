@@ -24,6 +24,9 @@ let s:bucket_recreated = 0
 " Set when a server error (5xx) has been shown, cleared when a heartbeat
 " succeeds again, so a failing server reports once instead of on every beat.
 let s:server_error_shown = 0
+" When to try an unreachable aw-server again (localtime), or 0 if we should not.
+let s:retry_at = 0
+let s:retry_interval = get(g:, 'aw_retry_interval', 30)
 let s:apiurl_host = get(g:, 'aw_apiurl_host', '127.0.0.1')
 let s:apiurl_port = get(g:, 'aw_apiurl_port', '5600')
 let s:api_timeout = get(g:, 'aw_api_timeout', 2)
@@ -144,12 +147,19 @@ function! HTTPPostOnExit(jobid_str, status_code)
     endif
     let l:heartbeat = l:request.url ==# s:heartbeat_apiurl
     if a:status_code == 0
-        " We cannot connect to aw-server
+        " We cannot connect to aw-server. It may still be starting, or restart
+        " later: keep trying while the editor is used, but say so only once.
+        let l:first_failure = s:retry_at == 0
         let s:connected = 0
-        echoerr printf("aw-watcher-vim: Failed to connect to aw-server at %s. %s Logging will be disabled. You can retry with ':AWStart'", l:request.url, substitute(l:request.error, '^\_s*\|\_s*$', '', 'g'))
+        let s:retry_at = localtime() + s:retry_interval
+        if !l:first_failure
+            return
+        endif
+        echoerr printf("aw-watcher-vim: Failed to connect to aw-server at %s. %s Logging is paused and resumes when aw-server answers. Use ':AWStart' to retry now", l:request.url, substitute(l:request.error, '^\_s*\|\_s*$', '', 'g'))
     elseif a:status_code >= 100 && a:status_code < 300 || a:status_code == 304
         " We are connected!
         let s:connected = 1
+        let s:retry_at = 0
         if l:heartbeat
             let s:bucket_recreated = 0
             let s:server_error_shown = 0
@@ -171,6 +181,7 @@ function! HTTPPostOnExit(jobid_str, status_code)
     else
         " aw-server didn't like our request
         let s:connected = 0
+        let s:retry_at = 0
         echoerr printf("aw-watcher-vim: aw-server did not accept our request with status code %d. Logging will be disabled. See aw-server logs for the reason. You can retry with ':AWStart'", a:status_code)
     endif
 endfunc
@@ -214,6 +225,10 @@ endfunc
 function! s:Heartbeat()
     " Only send heartbeats if we can connect to aw-server
     if s:connected < 1
+        if s:retry_at > 0 && localtime() >= s:retry_at
+            let s:retry_at = localtime() + s:retry_interval
+            call s:CreateBucket()
+        endif
         return
     endif
     let l:duration = 0
@@ -249,12 +264,14 @@ endfunc
 function! AWStart()
     let s:bucket_recreated = 0
     let s:server_error_shown = 0
+    let s:retry_at = 0
     call s:CreateBucket()
 endfunc
 
 function! AWStop()
     let s:session += 1
     let s:connected = 0
+    let s:retry_at = 0
 endfunc
 
 augroup ActivityWatch

@@ -69,7 +69,13 @@ class HTTPJobsTest(unittest.TestCase):
         return server.server_port, requests
 
     def run_editor(
-        self, editor, port, curl_script=None, api_timeout="1", commands=None
+        self,
+        editor,
+        port,
+        curl_script=None,
+        api_timeout="1",
+        commands=None,
+        settings=(),
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -83,6 +89,7 @@ class HTTPJobsTest(unittest.TestCase):
                         f"let g:aw_apiurl_port = {port}",
                         f"let g:aw_api_timeout = {api_timeout}",
                         "let g:aw_hostname = 'http-job-test'",
+                        *settings,
                         f"execute 'source ' . fnameescape({_vim_str(PLUGIN)})",
                         *(
                             commands
@@ -125,6 +132,53 @@ class HTTPJobsTest(unittest.TestCase):
                     )
                     self.assertIn("curl: (7)", result["messages"])
                     self.assertIn("running: 0", result["status"])
+
+    def test_reconnects_when_the_server_starts_later(self):
+        # The editor is often open before aw-server (autostart) or while it
+        # restarts: say so once, then log again without :AWStart.
+        for editor in EDITORS:
+            with self.subTest(editor=editor), tempfile.TemporaryDirectory() as d:
+                up = Path(d) / "up"
+                curl = f"#!/bin/sh\n[ -e {up} ] && printf 200 && exit\nprintf 000\nexit 7\n"
+                beat = ["AWHeartbeat", "sleep 200m"]
+                result = self.run_editor(
+                    editor,
+                    5600,
+                    curl,
+                    commands=[
+                        "AWStart",
+                        "sleep 200m",
+                        *["sleep 1100m", *beat] * 2,
+                        "let g:aw_test = {'down': execute('AWStatus')}",
+                        f"call writefile([], {_vim_str(up)})",
+                        "sleep 1100m",
+                        *beat,
+                    ],
+                    settings=["let g:aw_retry_interval = 1"],
+                )
+                self.assertIn("running: 0", result["vars"]["down"])
+                self.assertIn("running: 1", result["status"])
+                self.assertEqual(1, result["messages"].count("Failed to connect"))
+
+    def test_stop_ends_the_retries(self):
+        for editor in EDITORS:
+            with self.subTest(editor=editor), tempfile.TemporaryDirectory() as d:
+                calls = Path(d) / "calls"
+                self.run_editor(
+                    editor,
+                    5600,
+                    f"#!/bin/sh\necho x >> {calls}\nprintf 000\nexit 7\n",
+                    commands=[
+                        "AWStart",
+                        "sleep 200m",
+                        "AWStop",
+                        "sleep 1100m",
+                        "AWHeartbeat",
+                        "sleep 200m",
+                    ],
+                    settings=["let g:aw_retry_interval = 1"],
+                )
+                self.assertEqual("x\n", calls.read_text())
 
     def test_empty_stdout_reports_error_without_missing_dictionary_key(self):
         for editor in EDITORS:
