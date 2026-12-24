@@ -14,6 +14,12 @@ let s:file = ''
 let s:language = ''
 let s:project = ''
 
+let s:has_git = executable('git')
+let s:last_branch_update = 0
+let s:is_changed_branch = 0
+let s:branch_output = ''
+let s:branch = ''
+
 let s:connected = 0
 let s:apiurl_host = get(g:, 'aw_apiurl_host', '127.0.0.1')
 let s:apiurl_port = get(g:, 'aw_apiurl_port', '5600')
@@ -160,6 +166,46 @@ function! s:CreateBucket()
     call HTTPPostJson(s:bucket_apiurl, l:body)
 endfunc
 
+" git is asked in the background, so that the editor never waits for it. No
+" output means no branch: not a repository, a detached HEAD or a git before 2.22.
+function! s:GitBranchOnStdoutVim(channel, line) abort
+    let s:branch_output = a:line
+endfunc
+
+function! s:GitBranchOnStdoutNeovim(jobid, data, event) abort
+    if a:data != ['']
+        let s:branch_output = a:data[0]
+    endif
+endfunc
+
+function! s:GitBranchDone(...) abort
+    if s:branch_output != s:branch
+        let s:branch = s:branch_output
+        let s:is_changed_branch = 1
+    endif
+endfunc
+
+function! s:RefreshGitBranch(localtime) abort
+    if !s:has_git || a:localtime - s:last_branch_update <= 5
+        return
+    endif
+    let s:last_branch_update = a:localtime
+    let s:branch_output = ''
+    let l:cmd = ['git', 'branch', '--show-current']
+    if s:nvim
+        call jobstart(l:cmd,
+            \ {"on_stdout": function("s:GitBranchOnStdoutNeovim"),
+            \  "on_exit": function("s:GitBranchDone"),
+        \ })
+    else
+        call job_start(l:cmd,
+            \ {"out_cb": function("s:GitBranchOnStdoutVim"),
+            \  "close_cb": function("s:GitBranchDone"),
+            \  "err_io": "null",
+        \ })
+    endif
+endfunc
+
 function! s:Heartbeat()
     " Only send heartbeats if we can connect to aw-server
     if s:connected < 1
@@ -171,11 +217,18 @@ function! s:Heartbeat()
     let l:file = expand('%:p')
     let l:language = &filetype
     let l:project = getcwd()
+    if s:project != l:project
+        " The branch of another project says nothing about this one
+        let s:branch = ''
+        let s:last_branch_update = 0
+    endif
+    call s:RefreshGitBranch(l:localtime)
     " Only send heartbeat if data was changed or more than 1 second has passed
     " since last heartbeat
     if    s:file != l:file ||
         \ s:language != l:language ||
         \ s:project != l:project ||
+        \ s:is_changed_branch == 1 ||
         \ l:localtime - s:last_heartbeat > 1
 
         let l:req_body = {
@@ -187,16 +240,21 @@ function! s:Heartbeat()
                 \ 'project': l:project
             \ }
         \}
+        if s:branch != ''
+            let l:req_body['data']['branch'] = s:branch
+        endif
         call HTTPPostJson(s:heartbeat_apiurl, l:req_body)
         let s:file = l:file
         let s:language = l:language
         let s:project = l:project
         let s:last_heartbeat = l:localtime
+        let s:is_changed_branch = 0
     endif
 endfunc
 
 function! AWStart()
     call s:CreateBucket()
+    call s:RefreshGitBranch(localtime())
 endfunc
 
 function! AWStop()
