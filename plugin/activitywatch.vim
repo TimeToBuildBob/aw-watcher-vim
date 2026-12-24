@@ -14,8 +14,10 @@ let s:file = ''
 let s:language = ''
 let s:project = ''
 
+let s:has_git = executable('git')
 let s:last_branch_update = 0
 let s:is_changed_branch = 0
+let s:branch_output = ''
 let s:branch = ''
 
 let s:connected = 0
@@ -164,24 +166,43 @@ function! s:CreateBucket()
     call HTTPPostJson(s:bucket_apiurl, l:body)
 endfunc
 
-function! s:GitBranchOnStdout(jobid, data, event)
+" git is asked in the background, so that the editor never waits for it. No
+" output means no branch: not a repository, a detached HEAD or a git before 2.22.
+function! s:GitBranchOnStdoutVim(channel, line) abort
+    let s:branch_output = a:line
+endfunc
+
+function! s:GitBranchOnStdoutNeovim(jobid, data, event) abort
     if a:data != ['']
-        let l:current_branch = a:data[0]
-        let s:is_changed_branch = current_branch == s:branch ? 0 : 1
-        let s:branch = current_branch
+        let s:branch_output = a:data[0]
     endif
 endfunc
 
-function! s:GitBranchOnExit(jobid, exitcode, eventtype)
-    if a:exitcode != 0
-        let s:branch = ''
+function! s:GitBranchDone(...) abort
+    if s:branch_output != s:branch
+        let s:branch = s:branch_output
+        let s:is_changed_branch = 1
     endif
 endfunc
 
-function! s:RefreshGitBranch(localtime)
-    if a:localtime - s:last_branch_update > 5
-        let s:last_branch_update = a:localtime
-        let l:cmd_result = jobstart('git branch --show-current', {'on_stdout': 's:GitBranchOnStdout', 'on_exit': 's:GitBranchOnExit'})
+function! s:RefreshGitBranch(localtime) abort
+    if !s:has_git || a:localtime - s:last_branch_update <= 5
+        return
+    endif
+    let s:last_branch_update = a:localtime
+    let s:branch_output = ''
+    let l:cmd = ['git', 'branch', '--show-current']
+    if s:nvim
+        call jobstart(l:cmd,
+            \ {"on_stdout": function("s:GitBranchOnStdoutNeovim"),
+            \  "on_exit": function("s:GitBranchDone"),
+        \ })
+    else
+        call job_start(l:cmd,
+            \ {"out_cb": function("s:GitBranchOnStdoutVim"),
+            \  "close_cb": function("s:GitBranchDone"),
+            \  "err_io": "null",
+        \ })
     endif
 endfunc
 
@@ -196,6 +217,11 @@ function! s:Heartbeat()
     let l:file = expand('%:p')
     let l:language = &filetype
     let l:project = getcwd()
+    if s:project != l:project
+        " The branch of another project says nothing about this one
+        let s:branch = ''
+        let s:last_branch_update = 0
+    endif
     call s:RefreshGitBranch(l:localtime)
     " Only send heartbeat if data was changed or more than 1 second has passed
     " since last heartbeat
@@ -222,6 +248,7 @@ function! s:Heartbeat()
         let s:language = l:language
         let s:project = l:project
         let s:last_heartbeat = l:localtime
+        let s:is_changed_branch = 0
     endif
 endfunc
 
