@@ -244,9 +244,9 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertTrue(requests[-1].endswith("/heartbeat?pulsetime=30"))
 
     def test_heartbeat_rejection_disconnects_with_one_error(self):
-        # A bucket that cannot be re-created (404 persists) and any other error
-        # status both stop heartbeats instead of erroring on every cursor move.
-        for status in (404, 500):
+        # A bucket that cannot be re-created (404 persists) and any other
+        # refusal stop heartbeats instead of erroring on every cursor move.
+        for status in (404, 400):
             port, requests = self.serve(
                 lambda path, status=status: status if "/heartbeat?" in path else 200
             )
@@ -262,7 +262,23 @@ class HTTPJobsTest(unittest.TestCase):
                     self.assertNotIn(":AWStop", result["messages"])
                     self.assertIn("running: 0", result["status"])
                     heartbeats = [p for p in requests if "/heartbeat?" in p]
-                    self.assertEqual(1 if status == 500 else 2, len(heartbeats))
+                    self.assertEqual(1 if status == 400 else 2, len(heartbeats))
+
+    def test_server_error_keeps_heartbeats_with_one_message(self):
+        # A 5xx can pass (a restart, a full disk): heartbeats continue and the
+        # error is shown once, not on every heartbeat.
+        port, requests = self.serve(
+            lambda path: 500 if "/heartbeat?" in path else 200
+        )
+        commands = ["AWStart", "sleep 500m", *self.HEARTBEATS]
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                requests.clear()
+                result = self.run_editor(editor, port, commands=commands)
+                self.assertEqual(1, result["messages"].count("status code 500"))
+                self.assertIn("running: 1", result["status"])
+                heartbeats = [p for p in requests if "/heartbeat?" in p]
+                self.assertEqual(len(self.HEARTBEATS), len(heartbeats))
 
     def test_stop_wins_over_late_success_reply(self):
         # A heartbeat sent just before :AWStop (e.g. by CmdlineEnter when

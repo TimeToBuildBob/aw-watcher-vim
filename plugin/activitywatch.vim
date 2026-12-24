@@ -21,6 +21,9 @@ let s:session = 0
 " Set once a heartbeat 404 made us re-create the bucket, cleared when a
 " heartbeat succeeds again, so a persistent 404 cannot loop.
 let s:bucket_recreated = 0
+" Set when a server error (5xx) has been shown, cleared when a heartbeat
+" succeeds again, so a failing server reports once instead of on every beat.
+let s:server_error_shown = 0
 let s:apiurl_host = get(g:, 'aw_apiurl_host', '127.0.0.1')
 let s:apiurl_port = get(g:, 'aw_apiurl_port', '5600')
 let s:api_timeout = get(g:, 'aw_api_timeout', 2)
@@ -149,6 +152,7 @@ function! HTTPPostOnExit(jobid_str, status_code)
         let s:connected = 1
         if l:heartbeat
             let s:bucket_recreated = 0
+            let s:server_error_shown = 0
         endif
     elseif a:status_code == 404 && l:heartbeat && !s:bucket_recreated
         " The bucket is gone (deleted in the web UI, or aw-server restarted
@@ -157,6 +161,13 @@ function! HTTPPostOnExit(jobid_str, status_code)
         let s:connected = 0
         let s:bucket_recreated = 1
         call s:CreateBucket()
+    elseif a:status_code >= 500
+        " A server error can pass (a restart, a full disk): keep sending
+        " heartbeats, and say so once until one succeeds again.
+        if !s:server_error_shown
+            let s:server_error_shown = 1
+            echoerr printf("aw-watcher-vim: aw-server answered with status code %d. Heartbeats continue; see aw-server logs for the reason.", a:status_code)
+        endif
     else
         " aw-server didn't like our request
         let s:connected = 0
@@ -237,6 +248,7 @@ endfunc
 
 function! AWStart()
     let s:bucket_recreated = 0
+    let s:server_error_shown = 0
     call s:CreateBucket()
 endfunc
 
