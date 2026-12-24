@@ -171,6 +171,16 @@ function! HTTPPostOnExit(jobid_str, status_code)
         let s:connected = 0
         let s:bucket_recreated = 1
         call s:CreateBucket()
+    elseif a:status_code >= 500 && !l:heartbeat
+        " The bucket create failed, e.g. aw-server is still starting: nothing
+        " is connected, so retry like an unreachable server, saying so once.
+        let l:first_failure = s:retry_at == 0
+        let s:connected = 0
+        let s:retry_at = localtime() + s:retry_interval
+        if !l:first_failure
+            return
+        endif
+        echoerr printf("aw-watcher-vim: aw-server answered with status code %d. Logging is paused and resumes when aw-server answers. Use ':AWStart' to retry now", a:status_code)
     elseif a:status_code >= 500
         " A server error can pass (a restart, a full disk): keep sending
         " heartbeats, and say so once until one succeeds again.

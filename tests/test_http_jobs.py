@@ -160,6 +160,35 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertIn("running: 1", result["status"])
                 self.assertEqual(1, result["messages"].count("Failed to connect"))
 
+    def test_server_error_on_bucket_create_retries_until_it_answers(self):
+        # aw-server often answers 5xx while it is still starting: the create
+        # sent by :AWStart must be retried, and the message must not claim that
+        # heartbeats continue when none are being sent.
+        for editor in EDITORS:
+            with self.subTest(editor=editor), tempfile.TemporaryDirectory() as d:
+                up = Path(d) / "up"
+                curl = f"#!/bin/sh\n[ -e {up} ] && printf 200 && exit\nprintf 503\n"
+                beat = ["AWHeartbeat", "sleep 200m"]
+                result = self.run_editor(
+                    editor,
+                    5600,
+                    curl,
+                    commands=[
+                        "AWStart",
+                        "sleep 200m",
+                        *["sleep 1100m", *beat] * 2,
+                        "let g:aw_test = {'down': execute('AWStatus')}",
+                        f"call writefile([], {_vim_str(up)})",
+                        "sleep 1100m",
+                        *beat,
+                    ],
+                    settings=["let g:aw_retry_interval = 1"],
+                )
+                self.assertIn("running: 0", result["vars"]["down"])
+                self.assertIn("running: 1", result["status"])
+                self.assertEqual(1, result["messages"].count("status code 503"))
+                self.assertNotIn("Heartbeats continue", result["messages"])
+
     def test_stop_ends_the_retries(self):
         for editor in EDITORS:
             with self.subTest(editor=editor), tempfile.TemporaryDirectory() as d:
