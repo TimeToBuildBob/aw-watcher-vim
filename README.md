@@ -115,5 +115,10 @@ Check that ActivityWatch is running and that the URL uses the configured host
 and port. After correcting the configuration, reload the plugin by restarting
 the editor. If only the server was stopped, start it: the watcher reconnects by itself.
 
+With the editor in WSL 2 and ActivityWatch on Windows, `127.0.0.1` is by default
+the Linux side, where no aw-server runs. On Windows 11 22H2 and later,
+[mirrored networking](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking)
+makes the Windows one reachable there.
+
 The heartbeat endpoint accepts a JSON **POST** request. Visiting its URL in a
 browser or with a plain `curl URL` sends a GET; that does not test heartbeats.
