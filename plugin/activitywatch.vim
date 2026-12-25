@@ -192,6 +192,7 @@ function! HTTPPostOnExit(jobid_str, status_code)
         " aw-server didn't like our request
         let s:connected = 0
         let s:retry_at = 0
+        let s:session += 1
         echoerr printf("aw-watcher-vim: aw-server did not accept our request with status code %d. Logging will be disabled. See aw-server logs for the reason. You can retry with ':AWStart'", a:status_code)
     endif
 endfunc

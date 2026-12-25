@@ -390,6 +390,37 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertIn("running: 1", result["status"])
                 self.assertEqual("", result["error"])
 
+    def test_heartbeat_rejection_wins_over_late_success_reply(self):
+        # An in-flight heartbeat that succeeds after a 4xx disables logging
+        # must not silently reconnect the plugin.
+        state = {"heartbeats": 0}
+
+        def respond(path):
+            if "/heartbeat?" not in path:
+                return 200
+            state["heartbeats"] += 1
+            if state["heartbeats"] == 1:
+                time.sleep(0.5)
+                return 200
+            return 400
+
+        port, requests = self.serve(respond)
+        commands = [
+            "AWStart",
+            "sleep 500m",
+            "AWHeartbeat",
+            "edit other.py",
+            "AWHeartbeat",
+            "sleep 1000m",
+        ]
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                requests.clear()
+                state["heartbeats"] = 0
+                result = self.run_editor(editor, port, commands=commands)
+                self.assertIn("status code 400", result["messages"])
+                self.assertIn("running: 0", result["status"])
+
 
 if __name__ == "__main__":
     unittest.main()
