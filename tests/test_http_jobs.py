@@ -76,6 +76,7 @@ class HTTPJobsTest(unittest.TestCase):
         api_timeout="1",
         commands=None,
         settings=(),
+        proxy=None,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -102,7 +103,12 @@ class HTTPJobsTest(unittest.TestCase):
                 + "\n"
             )
             env = os.environ.copy()
-            env["NO_PROXY"] = "127.0.0.1"
+            if proxy is None:
+                env["NO_PROXY"] = "127.0.0.1"
+            else:
+                env.pop("NO_PROXY", None)
+                env.pop("no_proxy", None)
+                env["http_proxy"] = proxy
             if curl_script is not None:
                 curl = root / "curl"
                 curl.write_text(curl_script)
@@ -420,6 +426,75 @@ class HTTPJobsTest(unittest.TestCase):
                 result = self.run_editor(editor, port, commands=commands)
                 self.assertIn("status code 400", result["messages"])
                 self.assertIn("running: 0", result["status"])
+
+    def test_local_server_is_reached_despite_a_proxy(self):
+        port, requests = self.serve(lambda path: 200)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))  # bound, not listening: refuses
+            proxy = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            for editor in EDITORS:
+                with self.subTest(editor=editor):
+                    requests.clear()
+                    result = self.run_editor(editor, port, proxy=proxy)
+                    self.assertEqual("", result["error"])
+                    self.assertTrue(any("/heartbeat?" in path for path in requests))
+
+    def test_heartbeats_are_sent_one_after_the_other(self):
+        # Parallel requests can overtake each other, and aw-server then loses
+        # the time between them.
+        lock = threading.Lock()
+        state = {"active": 0, "most": 0}
+
+        def respond(path):
+            if "/heartbeat?" in path:
+                with lock:
+                    state["active"] += 1
+                    state["most"] = max(state["most"], state["active"])
+                time.sleep(0.2)
+                with lock:
+                    state["active"] -= 1
+            return 200
+
+        port, requests = self.serve(respond)
+        commands = ["AWStart", "sleep 500m"]
+        commands += [f"set filetype=lang{n}\nAWHeartbeat" for n in range(4)]
+        commands += ["sleep 1500m"]
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                requests.clear()
+                state.update(active=0, most=0)
+                result = self.run_editor(editor, port, commands=commands)
+                self.assertEqual("", result["error"])
+                self.assertEqual(1, state["most"])
+                self.assertGreaterEqual(
+                    sum("/heartbeat?" in path for path in requests), 4
+                )
+
+    def test_time_before_a_switch_belongs_to_the_file_being_left(self):
+        # Reading without a key press and then changing the window sends nothing
+        # for the old file, unless the switch itself does.
+        curl = '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/log"\nprintf 200\n'
+        commands = [
+            "AWStart",
+            "sleep 300m",
+            "edit old.py",
+            "AWHeartbeat",
+            "sleep 2100m",
+            "edit new.py",
+            "AWHeartbeat",
+            "sleep 500m",
+            "let g:aw_test = {'log': readfile($PATH . '/log')}",
+        ]
+        for editor in EDITORS:
+            with self.subTest(editor=editor):
+                result = self.run_editor(editor, 5600, curl, commands=commands)
+                files = [
+                    name
+                    for line in result["vars"]["log"]
+                    for name in ("old.py", "new.py")
+                    if name in line
+                ]
+                self.assertEqual(["old.py", "old.py", "new.py"], files)
 
 
 if __name__ == "__main__":

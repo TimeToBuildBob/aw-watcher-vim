@@ -13,6 +13,8 @@ let s:last_heartbeat = localtime()
 let s:file = ''
 let s:language = ''
 let s:project = ''
+" What the last heartbeat said, or {} if none was sent since :AWStop.
+let s:last_data = {}
 
 let s:connected = 0
 " Bumped by :AWStop and on every bucket create, so replies to requests sent
@@ -34,6 +36,10 @@ if type(s:api_timeout) == type(0.0)
     " Job argv items must be strings or numbers; a Float raises E806.
     let s:api_timeout = string(s:api_timeout)
 endif
+" An aw-server on this computer is never behind a proxy, but curl would ask the
+" one in $http_proxy for it.
+let s:proxy_args = s:apiurl_host =~? '^\(localhost\|127\.[0-9.]\+\|\[::1\]\)$'
+    \ ? ['--noproxy', '*'] : []
 let s:base_apiurl = printf('http://%s:%s/api/0', s:apiurl_host, s:apiurl_port)
 " Percent-encode everything in a bucket id that is not RFC 3986 "unreserved".
 " Non-ASCII characters are left as-is: they are valid UTF-8 path data, and
@@ -57,6 +63,9 @@ let s:heartbeat_apiurl = printf('%s/heartbeat?pulsetime=30', s:bucket_apiurl)
 
 " Pending requests keyed by job/channel id.
 let s:http_requests = {}
+" Heartbeats waiting for the one before them. aw-server needs them in order: one
+" that overtakes another makes it lose the time in between.
+let s:heartbeat_queue = []
 
 " json_encode() raises E474 on a string holding bytes that are not valid UTF-8
 " (Neovim; Vim substitutes U+FFFD). Without a guard the failing `let` leaves an
@@ -105,7 +114,7 @@ function! HTTPPostJson(url, data) abort
         \ '-d', s:JsonEncode(a:data),
         \ '-o', '/dev/null',
         \ '-m', s:api_timeout,
-        \ '-w', "%{http_code}"]
+        \ '-w', "%{http_code}"] + s:proxy_args
     if s:nvim
         let l:req_job = jobstart(l:req,
             \ {"detach": 1,
@@ -126,10 +135,34 @@ function! HTTPPostJson(url, data) abort
     let s:http_requests[l:jobid_str] = {'url': a:url, 'status': '', 'error': '', 'session': s:session}
 endfunc
 
+" Send the next waiting heartbeat, unless a request is still on its way.
+function! s:SendNextHeartbeat()
+    for l:request in values(s:http_requests)
+        if l:request.session == s:session
+            return
+        endif
+    endfor
+    while !empty(s:heartbeat_queue)
+        let l:next = remove(s:heartbeat_queue, 0)
+        " Drop what was queued before :AWStop, a bucket create or a lost server
+        if s:connected && l:next.session == s:session
+            call HTTPPostJson(s:heartbeat_apiurl, l:next.body)
+            return
+        endif
+    endwhile
+endfunc
+
+function! s:QueueHeartbeat(timestamp, data)
+    call add(s:heartbeat_queue, {'session': s:session, 'body':
+        \ {'duration': 0, 'timestamp': a:timestamp, 'data': a:data}})
+    call s:SendNextHeartbeat()
+endfunc
+
 function! HTTPPostOnExitNeovim(jobid, exitcode, eventtype)
     let l:jobid_str = printf('%d', a:jobid)
     let l:status_code = str2nr(s:http_requests[l:jobid_str].status)
     call HTTPPostOnExit(l:jobid_str, l:status_code)
+    call s:SendNextHeartbeat()
 endfunc
 
 function! HTTPPostOnExitVim(jobmsg)
@@ -137,6 +170,7 @@ function! HTTPPostOnExitVim(jobmsg)
     let l:jobid_str = substitute(a:jobmsg, '[ A-Za-z]*', '', "g")
     let l:status_code = str2nr(s:http_requests[l:jobid_str].status)
     call HTTPPostOnExit(l:jobid_str, l:status_code)
+    call s:SendNextHeartbeat()
 endfunc
 
 function! HTTPPostOnExit(jobid_str, status_code)
@@ -255,16 +289,17 @@ function! s:Heartbeat()
         \ s:project != l:project ||
         \ l:localtime - s:last_heartbeat > 1
 
-        let l:req_body = {
-            \ 'duration': 0,
-            \ 'timestamp': l:timestamp,
-            \ 'data': {
-                \ 'file': l:file,
-                \ 'language': l:language,
-                \ 'project': l:project
-            \ }
+        let l:data = {
+            \ 'file': l:file,
+            \ 'language': l:language,
+            \ 'project': l:project
         \}
-        call HTTPPostJson(s:heartbeat_apiurl, l:req_body)
+        " The time since the last heartbeat belongs to the file being left
+        if !empty(s:last_data) && s:last_data != l:data && l:localtime - s:last_heartbeat > 1
+            call s:QueueHeartbeat(l:timestamp, s:last_data)
+        endif
+        call s:QueueHeartbeat(l:timestamp, l:data)
+        let s:last_data = l:data
         let s:file = l:file
         let s:language = l:language
         let s:project = l:project
@@ -283,6 +318,7 @@ function! AWStop()
     let s:session += 1
     let s:connected = 0
     let s:retry_at = 0
+    let s:last_data = {}
 endfunc
 
 augroup ActivityWatch
