@@ -78,8 +78,9 @@ check `:AWStatus` again after the request completes.
 
 Open a file and move the cursor or edit it, then check the
 `aw-watcher-vim_<hostname>` bucket in ActivityWatch for events. The watcher records
-the file path, language (`filetype`) and project (editor working directory); it
-does not change or depend on the terminal window title.
+the file path, language (`filetype`), project (editor working directory) and, inside
+a git repository, the current branch; it does not change or depend on the terminal
+window title.
 
 If aw-server is not running yet or goes away, the watcher says so once and pauses.
 While you use the editor it tries again every 30 seconds, and logging resumes when

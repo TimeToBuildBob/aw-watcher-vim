@@ -367,7 +367,8 @@ class HTTPJobsTest(unittest.TestCase):
                 self.assertEqual(1, result["messages"].count("status code 500"))
                 self.assertIn("running: 1", result["status"])
                 heartbeats = [p for p in requests if "/heartbeat?" in p]
-                self.assertEqual(len(self.HEARTBEATS), len(heartbeats))
+                # One more comes when git has answered with the branch
+                self.assertGreaterEqual(len(heartbeats), len(self.HEARTBEATS))
 
     def test_stop_wins_over_late_success_reply(self):
         # A heartbeat sent just before :AWStop (e.g. by CmdlineEnter when
@@ -495,6 +496,36 @@ class HTTPJobsTest(unittest.TestCase):
                     if name in line
                 ]
                 self.assertEqual(["old.py", "old.py", "new.py"], files)
+
+    def test_branch_is_sent_without_waiting_for_a_key(self):
+        # git answers after the first heartbeat of a project. The time until the
+        # next key press must not go to a file without a branch.
+        if not shutil.which("git"):
+            self.skipTest("git is required")
+        curl = '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/log"\nprintf 200\n'
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            head = Path(repo, ".git/HEAD")
+            head.write_text("ref: refs/heads/topic\n")
+            settings = [
+                "let g:log = $PATH . '/log'",
+                f"let $PATH .= ':' . {_vim_str(os.environ['PATH'])}",
+            ]
+            commands = [
+                "AWStart",
+                "sleep 300m",
+                f"execute 'cd ' . fnameescape({_vim_str(repo)})",
+                "AWHeartbeat",
+                "sleep 700m",
+                "let g:aw_test = {'log': readfile(g:log)}",
+            ]
+            for editor in EDITORS:
+                with self.subTest(editor=editor):
+                    result = self.run_editor(
+                        editor, 5600, curl, commands=commands, settings=settings
+                    )
+                    beats = [x for x in result["vars"]["log"] if "/heartbeat?" in x]
+                    self.assertIn("topic", beats[-1])
 
 
 if __name__ == "__main__":
