@@ -62,11 +62,11 @@ such as Pathogen or Vundle. Cloning into `bundle` alone does not load the plugin
 
 ### Usage
 
-Start ActivityWatch before opening the editor. The plugin attempts to connect to
-aw-server on editor startup (by default at `127.0.0.1:5600`).
+The plugin connects to aw-server on editor startup (by default at
+`127.0.0.1:5600`).
 
 - `:AWStatus` — show whether the watcher has connected to aw-server.
-- `:AWStart` — connect or retry after starting ActivityWatch.
+- `:AWStart` — connect, or retry now instead of at the next automatic try.
 - `:AWStop` — stop logging.
 
 An `E492: Not an editor command: AWStart` error means the plugin has not loaded
@@ -82,8 +82,9 @@ the file path, language (`filetype`), project (editor working directory) and, in
 a git repository, the current branch; it does not change or depend on the terminal
 window title.
 
-If the watcher loses connection, it reports an error and stops logging. Run
-`:AWStart` or restart the editor to reconnect.
+If aw-server is not running yet or goes away, the watcher says so once and pauses.
+While you use the editor it tries again every 30 seconds, and logging resumes when
+aw-server answers. `:AWStart` retries at once.
 
 ### Configuration
 
@@ -91,7 +92,34 @@ The following global variables are available:
 
 | Variable Name      | Description                                    | Default Value |
 |--------------------|------------------------------------------------|---------------|
-| `g:aw_apiurl_host` | Sets the _host_ of the Api Url                 | `127.0.0.1`   |
+| `g:aw_apiurl_host` | Sets the _host_ of the Api Url                 | `'127.0.0.1'` |
 | `g:aw_apiurl_port` | Sets the _port_ of the Api Url                 | `5600`        |
-| `g:aw_api_timeout` | Sets the _timeout_ seconds of the Api request  | `2.0`         |
+| `g:aw_api_timeout` | Sets the _timeout_ seconds of the Api request  | `2`           |
+| `g:aw_retry_interval` | Seconds between tries while aw-server is unreachable | `30` |
 | `g:aw_hostname`    | Overides the default hostname                  | `hostname()`  |
+
+Set configuration before the plugin loads. Quote the host in your vimrc:
+
+```vim
+let g:aw_apiurl_host = '127.0.0.1'
+let g:aw_apiurl_port = 5600
+let g:aw_api_timeout = 2
+```
+
+Vim interprets an unquoted `127.0.0.1` as concatenation and produces `127001`.
+
+### Connection troubleshooting
+
+Use `:messages` to inspect a connection failure. The message includes the
+requested URL and curl's diagnostic; `000` means no HTTP response was received.
+Check that ActivityWatch is running and that the URL uses the configured host
+and port. After correcting the configuration, reload the plugin by restarting
+the editor. If only the server was stopped, start it: the watcher reconnects by itself.
+
+With the editor in WSL 2 and ActivityWatch on Windows, `127.0.0.1` is by default
+the Linux side, where no aw-server runs. On Windows 11 22H2 and later,
+[mirrored networking](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking)
+makes the Windows one reachable there.
+
+The heartbeat endpoint accepts a JSON **POST** request. Visiting its URL in a
+browser or with a plain `curl URL` sends a GET; that does not test heartbeats.
